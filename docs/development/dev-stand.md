@@ -70,7 +70,7 @@ docker compose -p capi-netbox-47 -f hack/dev/compose.yaml down -v
 
 Set the variables on the command, as above, and do not `export` them: in a shell where `NETBOX_IMAGE` stays set, a later `make netbox-up` or `make dev-up` would recreate the dev NetBox on that image over its 4.6.7 database.
 
-`--wait` takes up to five minutes while NetBox starts. Run one integration run at a time. The suite has a second mode, `make test-integration NETBOX_TEST_MODE=instance`: every key starts with the instance `ci` ([Testing](testing.md#the-two-key-modes)); CI runs it on 4.6.7.
+`--wait` takes about five minutes on an empty database while NetBox runs its migrations, and gives up after ten. Run one integration run at a time. The suite has a second mode, `make test-integration NETBOX_TEST_MODE=instance`: every key starts with the instance `ci` ([Testing](testing.md#the-two-key-modes)); CI runs it on 4.6.7.
 
 ## Run the provider locally
 
