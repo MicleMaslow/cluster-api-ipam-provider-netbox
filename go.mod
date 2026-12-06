@@ -1,6 +1,6 @@
 module github.com/MicleMaslow/cluster-api-ipam-provider-netbox
 
-go 1.27.2
+go 1.27.4
 
 require (
 	github.com/onsi/gomega v1.44.0
