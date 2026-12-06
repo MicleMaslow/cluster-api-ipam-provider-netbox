@@ -25,7 +25,9 @@ services:
       SUPERUSER_API_TOKEN: 0123456789abcdef0123456789abcdef01234567
     healthcheck:
       test: curl -f http://localhost:8080/login/ || exit 1
-      start_period: 300s
+      # On an empty database NetBox runs its migrations first: 4.7 takes 4-5 minutes on a CI runner.
+      # Healthy is reported on the first passing check, so the margin only matters for slow starts.
+      start_period: 600s
       interval: 5s
   postgres:
     image: docker.io/postgres:18-alpine
