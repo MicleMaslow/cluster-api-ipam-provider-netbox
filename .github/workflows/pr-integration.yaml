@@ -44,7 +44,7 @@ jobs:
       with:
         path: ~/.local/share/kubebuilder-envtest
         key: envtest-${{ runner.os }}-${{ hashFiles('Makefile') }}
-    # Waits for the NetBox healthcheck (up to 5 minutes) and seeds it.
+    # Waits for the NetBox healthcheck (up to 10 minutes) and seeds it.
     - name: Start NetBox
       run: make netbox-up
     - name: Integration test
