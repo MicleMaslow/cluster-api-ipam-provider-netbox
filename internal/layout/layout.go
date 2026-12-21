@@ -92,8 +92,8 @@ func (s Space) free(a netip.Addr, busy map[netip.Addr]bool) bool {
 	return !busy[a] && a != s.L2.Masked().Addr() && s.L2.Contains(a.Next())
 }
 
-// grow adds a to the ascending runs rs.
-func grow(rs []Span, a netip.Addr) []Span {
+// Grow adds a to the ascending runs rs.
+func Grow(rs []Span, a netip.Addr) []Span {
 	if k := len(rs) - 1; k >= 0 && rs[k].To.Next() == a {
 		rs[k].To = a
 		return rs
@@ -112,7 +112,7 @@ func Runs(s Space, spans ...Span) []Span {
 		for a := span.From; a.IsValid() && !span.To.Less(a); a = a.Next() {
 			if s.free(a, busy) {
 				busy[a] = true // once, in overlapping spans
-				out = grow(out, a)
+				out = Grow(out, a)
 			}
 		}
 	}
@@ -223,7 +223,7 @@ func Plan(s Space, pools []Pool, groups []Group, prev Layout) (Layout, error) {
 		}
 		pp := PlacedPool{Pool: p}
 		for _, a := range free[start : start+n] {
-			pp.Ranges = grow(pp.Ranges, a)
+			pp.Ranges = Grow(pp.Ranges, a)
 		}
 		start += n
 		out.Pools = append(out.Pools, pp)

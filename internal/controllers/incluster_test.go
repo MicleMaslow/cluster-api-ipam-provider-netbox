@@ -28,6 +28,8 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -482,8 +484,8 @@ func TestInClusterPoolsCreated(t *testing.T) {
 	waitEvent(g, ns, "default", "InClusterIPPoolCreated")
 }
 
-// NetBox addresses inside a placed pool, whoever writes them (a sync of the VMs), are its machines': nothing excludes
-// them, and a larger count passes over one at the top of the pool.
+// NetBox addresses inside a placed pool, whoever writes them (a sync of the VMs), are not excluded, and a larger count
+// passes over one at the top of the pool; one no IPAddress holds is reported as unmanaged.
 func TestInClusterHeldAddresses(t *testing.T) {
 	g := newG(t)
 	ns := newEnv(t, nil)
@@ -495,6 +497,9 @@ func TestInClusterHeldAddresses(t *testing.T) {
 	byHand(t, g, netbox.IPAddresses, map[string]any{"address": addr(p, 13) + "/22", "status": "active"})
 	touch(g, nw)
 	waitLayoutReady(g, nw)
+	eventually(g, nw, func(g Gomega) { g.Expect(nw.Status.Layout.Pools[1].Unmanaged).To(Equal([]string{addr(p, 13)})) })
+	g.Expect(testutil.ToFloat64(poolUnmanaged.WithLabelValues(ns, "default", "workers"))).To(BeEquivalentTo(1))
+	waitEventOf(g, corev1.EventTypeWarning, ns, "default", "UnmanagedAddresses")
 	g.Consistently(func(g Gomega) {
 		g.Expect(inClusterPool(g, ns, "workers").Spec).To(Equal(inClusterSpecOf(span(p, 3, 13))))
 	}).Should(Succeed())
@@ -502,7 +507,60 @@ func TestInClusterHeldAddresses(t *testing.T) {
 	setGroups(g, nw, metallb(3))
 	waitLayoutReady(g, nw)
 	g.Expect(inClusterPool(g, ns, "workers").Spec).To(Equal(inClusterSpecOf(span(p, 3, 11))))
+	g.Expect(nw.Status.Layout.Pools[1].Unmanaged).To(BeEmpty())
 	g.Expect(reserveAddrs(g, nw, "metallb")).To(Equal(at(p, 15, 14, 12)))
+}
+
+// A child prefix made over a pool later is excluded, but for the addresses IPAddresses hold, quick reconciles
+// included; once it goes, the pool hands its addresses out again.
+func TestInClusterForeignChildPrefix(t *testing.T) {
+	g := newG(t)
+	ns := newEnv(t, nil)
+	nw := inClusterNetwork(ns, "default")
+	p := readyLayout(g, nw)
+	g.Expect(k8s.Create(ctx, inClusterAddress(ns, "m1", "workers", addr(p, 9)))).To(Succeed())
+	child := byHand(t, g, netbox.Prefixes, map[string]any{"prefix": addr(p, 8) + "/30", "status": "active"})
+	touch(g, nw)
+	g.Eventually(func(g Gomega) {
+		g.Expect(inClusterPool(g, ns, "workers").Spec).To(Equal(inClusterSpecOf(span(p, 3, 15), addr(p, 8), span(p, 10, 11))))
+	}).Should(Succeed())
+	eventually(g, nw, func(g Gomega) {
+		g.Expect(nw.Status.Layout.Pools[1].Foreign).To(Equal([]string{addr(p, 8), span(p, 10, 11)}))
+	})
+	g.Eventually(func() float64 { return testutil.ToFloat64(poolForeign.WithLabelValues(ns, "default", "workers")) }).Should(BeEquivalentTo(3))
+
+	g.Expect(k8s.Create(ctx, inClusterAddress(ns, "m2", "workers", addr(p, 4)))).To(Succeed())
+	g.Consistently(func(g Gomega) {
+		g.Expect(inClusterPool(g, ns, "workers").Spec.ExcludedAddresses).To(Equal([]string{addr(p, 8), span(p, 10, 11)}))
+	}).Should(Succeed())
+
+	g.Expect(admin.Delete(ctx, netbox.Prefixes, child.ID, "", "test")).To(Succeed())
+	touch(g, nw)
+	g.Eventually(func(g Gomega) {
+		g.Expect(inClusterPool(g, ns, "workers").Spec).To(Equal(inClusterSpecOf(span(p, 3, 15))))
+	}).Should(Succeed())
+	g.Eventually(func() float64 { return testutil.ToFloat64(poolForeign.WithLabelValues(ns, "default", "workers")) }).Should(BeZero())
+
+	g.Expect(k8s.Delete(ctx, nw)).To(Succeed())
+	g.Eventually(func(g Gomega) int { return seriesIn(g, "netbox_ipam_pool_foreign_addresses", ns) }).Should(BeZero())
+}
+
+// A child prefix over a machine's address does not refuse a replan: the pool keeps the address, the rest of the
+// prefix is taken.
+func TestInClusterChildPrefixOverMachine(t *testing.T) {
+	g := newG(t)
+	ns := newEnv(t, nil)
+	nw := inClusterNetwork(ns, "default")
+	p := readyLayout(g, nw)
+	g.Expect(k8s.Create(ctx, inClusterAddress(ns, "m1", "workers", addr(p, 9)))).To(Succeed())
+	byHand(t, g, netbox.Prefixes, map[string]any{"prefix": addr(p, 8) + "/30", "status": "active"})
+
+	setGroups(g, nw, metallb(1))
+	waitLayoutReady(g, nw)
+	g.Expect(reserveAddrs(g, nw, "metallb")).To(Equal(at(p, 15)))
+	g.Eventually(func(g Gomega) {
+		g.Expect(inClusterPool(g, ns, "workers").Spec).To(Equal(inClusterSpecOf(span(p, 3, 14), addr(p, 8), span(p, 10, 11))))
+	}).Should(Succeed())
 }
 
 // The excludedAddresses of a pool go to its InClusterIPPool as they are; the pool and its ranges stay.

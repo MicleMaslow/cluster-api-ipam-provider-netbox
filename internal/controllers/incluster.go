@@ -113,6 +113,143 @@ func spanOf(s string) (layout.Span, bool) {
 	return layout.Span{From: a, To: b}, aerr == nil && berr == nil
 }
 
+// maxForeign is the number of runs of foreign or unmanaged addresses a pool may have, as status.layout allows.
+const maxForeign = 256
+
+// foreignIn returns, per pool of l, the addresses inside its ranges that no IPAddress of the namespace holds and that
+// are someone else's. foreign are those of a child prefix: declared someone else's, the InClusterIPPool does not hand
+// them out. unmanaged are those NetBox holds outside child prefixes under no key of nw or of a claim, a host added by
+// hand or a VM the sync has not removed yet: only reported, at most maxForeign runs.
+func (r *NetBoxNetworkReconciler) foreignIn(ctx context.Context, nw *v1alpha1.NetBoxNetwork, prefix netip.Prefix, l layout.Layout) (foreign, unmanaged map[string][]layout.Span, err error) {
+	l2, _, err := l2Of(nw)
+	if err != nil {
+		return nil, nil, err
+	}
+	ips, _, err := r.netBoxIn(ctx, prefix, l2)
+	if err != nil {
+		return nil, nil, err
+	}
+	children, err := r.childrenIn(ctx, prefix)
+	if err != nil {
+		return nil, nil, err
+	}
+	addrs, err := r.ipAddresses(ctx, nw.Namespace)
+	if err != nil {
+		return nil, nil, err
+	}
+	machines := map[netip.Addr]bool{}
+	for _, a := range addrs {
+		machines[a] = true
+	}
+	inChild := map[netip.Addr]bool{}
+	for _, c := range children {
+		for a := c.From; a.IsValid() && !c.To.Less(a); a = a.Next() {
+			inChild[a] = true
+		}
+	}
+	own, claims := r.Keys.Key("NetBoxNetwork", nw)+"/", r.Keys.KindPrefix("IPAddressClaim")
+	others := map[netip.Addr]bool{}
+	for _, ip := range ips {
+		if ref := r.Keys.RefOf(ip); strings.HasPrefix(ref, own) || strings.HasPrefix(ref, claims) {
+			continue
+		}
+		p, err := netip.ParsePrefix(ip.Address)
+		if err != nil {
+			return nil, nil, err
+		}
+		others[p.Addr()] = true
+	}
+	foreign, unmanaged = map[string][]layout.Span{}, map[string][]layout.Span{}
+	for _, p := range l.Pools {
+		var fs, us []layout.Span
+		for _, rg := range p.Ranges {
+			for a := rg.From; a.IsValid() && !rg.To.Less(a); a = a.Next() {
+				switch {
+				case machines[a]:
+				case inChild[a]:
+					fs = layout.Grow(fs, a)
+				case others[a]:
+					us = layout.Grow(us, a)
+				}
+			}
+		}
+		if len(fs) > maxForeign {
+			return nil, nil, retryLater(v1alpha1.ReasonAddressConflict, fmt.Errorf("pool %s: %d runs of addresses of child prefixes lie inside its ranges, at most %d", p.Name, len(fs), maxForeign))
+		}
+		if len(fs) > 0 {
+			foreign[p.Name] = fs
+		}
+		if len(us) > 0 {
+			unmanaged[p.Name] = us[:min(len(us), maxForeign)]
+		}
+	}
+	return foreign, unmanaged, nil
+}
+
+// foreignOf is foreignIn, or, quick, the foreign addresses status.layout has from the last check and no unmanaged ones.
+func (r *NetBoxNetworkReconciler) foreignOf(ctx context.Context, nw *v1alpha1.NetBoxNetwork, prefix netip.Prefix, l layout.Layout, quick bool) (foreign, unmanaged map[string][]layout.Span, err error) {
+	if !quick {
+		return r.foreignIn(ctx, nw, prefix, l)
+	}
+	foreign = map[string][]layout.Span{}
+	for _, p := range nw.Status.Layout.Pools {
+		if spans, ok := addressSpans(p.Foreign); ok && len(spans) > 0 {
+			foreign[p.Name] = spans
+		}
+	}
+	return foreign, nil, nil
+}
+
+// poolsByName returns a copy of the pools of st, by name.
+func poolsByName(st v1alpha1.NetworkLayout) map[string]v1alpha1.PoolLayout {
+	out := map[string]v1alpha1.PoolLayout{}
+	for _, p := range st.Pools {
+		out[p.Name] = *p.DeepCopy()
+	}
+	return out
+}
+
+// recordForeign puts foreign and unmanaged in status.layout, with an Event for a pool whose addresses differ from prev.
+func (r *NetBoxNetworkReconciler) recordForeign(ctx context.Context, nw *v1alpha1.NetBoxNetwork, foreign, unmanaged map[string][]layout.Span, prev map[string]v1alpha1.PoolLayout) {
+	strs := func(spans []layout.Span) []string {
+		if len(spans) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(spans))
+		for _, s := range spans {
+			out = append(out, spanString(s))
+		}
+		return out
+	}
+	count := func(spans []layout.Span) float64 {
+		n := 0
+		for _, s := range spans {
+			n += netmath.Count(s.From, s.To)
+		}
+		return float64(n)
+	}
+	dropPoolMetrics(nw)
+	for i := range nw.Status.Layout.Pools {
+		p := &nw.Status.Layout.Pools[i]
+		p.Foreign, p.Unmanaged = strs(foreign[p.Name]), strs(unmanaged[p.Name])
+		poolForeign.WithLabelValues(nw.Namespace, nw.Name, p.Name).Set(count(foreign[p.Name]))
+		poolUnmanaged.WithLabelValues(nw.Namespace, nw.Name, p.Name).Set(count(unmanaged[p.Name]))
+		was := prev[p.Name]
+		if !slices.Equal(p.Foreign, was.Foreign) {
+			ctrl.LoggerFrom(ctx).Info("Addresses of child prefixes inside a pool changed", "network", klog.KObj(nw), "pool", p.Name, "foreign", p.Foreign)
+			if len(p.Foreign) > 0 {
+				normalEvent(r.Recorder, nw, "ForeignAddressesExcluded", "The InClusterIPPool %s does not hand out %s: they are in child prefixes", p.Name, strings.Join(p.Foreign, ", "))
+			}
+		}
+		if !slices.Equal(p.Unmanaged, was.Unmanaged) {
+			ctrl.LoggerFrom(ctx).Info("Unmanaged addresses inside a pool changed", "network", klog.KObj(nw), "pool", p.Name, "unmanaged", p.Unmanaged)
+			if len(p.Unmanaged) > 0 {
+				warningEvent(r.Recorder, nw, "UnmanagedAddresses", "NetBox holds %s inside pool %s for others, outside child prefixes: the InClusterIPPool may hand them out", strings.Join(p.Unmanaged, ", "), p.Name)
+			}
+		}
+	}
+}
+
 // excludedOf returns the spans of the excludedAddresses of spec.pools, by pool; an entry that is not an IPv4 address,
 // a-b or CIDR is InvalidSpec.
 func excludedOf(nw *v1alpha1.NetBoxNetwork) (map[string][]layout.Span, error) {

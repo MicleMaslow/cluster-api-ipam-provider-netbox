@@ -364,6 +364,27 @@ type PoolLayout struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	Ranges []LayoutRange `json:"ranges,omitempty"`
+
+	// foreign are the addresses inside the ranges, as a or a-b, that lie in a child prefix and no IPAddress holds, as
+	// the last check against NetBox found them. The InClusterIPPool of the pool does not hand them out. Only with
+	// allocator InCluster.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=79
+	Foreign []string `json:"foreign,omitempty"`
+
+	// unmanaged are the addresses inside the ranges, as a or a-b, that NetBox holds for others outside child prefixes
+	// and no IPAddress holds, as the last check against NetBox found them, at most 256 runs: a host added by hand, or
+	// the VM of a deleted machine until the sync removes it. Only reported: the InClusterIPPool may hand them out.
+	// Only with allocator InCluster.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=79
+	Unmanaged []string `json:"unmanaged,omitempty"`
 }
 
 // LayoutRange is one NetBox IP range of a placed pool.

@@ -735,6 +735,7 @@ func checkPrefix(nw *v1alpha1.NetBoxNetwork, parent netip.Prefix, got string) (n
 }
 
 func (r *NetBoxNetworkReconciler) reconcileDelete(ctx context.Context, nw *v1alpha1.NetBoxNetwork, cluster *clusterv1.Cluster) error {
+	dropPoolMetrics(nw)
 	if deletedForMove(nw) {
 		controllerutil.RemoveFinalizer(nw, networkFinalizer)
 		return nil

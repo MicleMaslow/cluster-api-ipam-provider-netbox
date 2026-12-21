@@ -25,7 +25,7 @@ Cluster API IPAM provider backed by NetBox. The pages follow the path of a NetBo
 
 ## Recipes
 
-[CAPV with kube-vip](recipes/capv-kube-vip.md), [keepalived](recipes/keepalived.md), [a second NIC](recipes/second-nic.md), [ClusterClass](recipes/clusterclass.md), [migrating an existing cluster](recipes/migrate-existing-cluster.md), [a shared VLAN](recipes/shared-vlan.md), [reusing a custom field](recipes/reuse-custom-field.md), [cleanup](recipes/cleanup.md).
+[CAPV with kube-vip](recipes/capv-kube-vip.md), [keepalived](recipes/keepalived.md), [a second NIC](recipes/second-nic.md), [ClusterClass](recipes/clusterclass.md), [migrating an existing cluster](recipes/migrate-existing-cluster.md), [a shared VLAN](recipes/shared-vlan.md), [hosts outside Cluster API](recipes/hosts-outside-capi.md), [reusing a custom field](recipes/reuse-custom-field.md), [cleanup](recipes/cleanup.md).
 
 ## Operations
 

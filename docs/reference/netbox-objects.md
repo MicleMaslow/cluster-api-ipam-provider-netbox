@@ -80,7 +80,7 @@ Every change carries a changelog message that starts with `capi:`, so that NetBo
 | `status/` | the NetBox version | any |
 | `extras/custom-fields/` | the check of the key field at start | view `extras.customfield` (optional) |
 | `users/owners/`, `tenancy/tenants/` | owner by name, tenant by slug, and the check of an id | view `users.owner`, `tenancy.tenant` (an id is taken as given without it) |
-| `ipam/prefixes/`, `ipam/prefixes/<id>/available-prefixes/` | prefix, parent, carving | view; add, change; delete for `deletionPolicy: Delete` |
+| `ipam/prefixes/`, `ipam/prefixes/<id>/available-prefixes/` | prefix, parent, carving; the child prefixes inside a network's prefix, which its layout keeps off (a child prefix the token may not view is not seen) | view; add, change; delete for `deletionPolicy: Delete` |
 | `ipam/ip-ranges/`, `ipam/ip-ranges/<id>/available-ips/` | ranges, allocation | view; add, change, delete (a range of a pool that moved or left `spec.pools`, a deprecated range in the way, `Delete`) |
 | `ipam/ip-addresses/` | VIP, reserved addresses, claim addresses, synced addresses, free-address checks | view; add, change, delete |
 | tags of the prefix (a nested `{slug}` in the update) | `spec.tags` | view `extras.tag`, which NetBox needs to resolve them |

@@ -83,7 +83,8 @@ func layoutOf(st v1alpha1.NetworkLayout) layout.Layout {
 
 // reconcileLayout places spec.pools and spec.addresses of nw in its prefix, again only when their names, sizes or counts
 // change or while the VIP waits to be reserved, and brings the layout about in order: reserves the layout drops, then
-// the InClusterIPPools (allocator InCluster, with the excludedAddresses of spec.pools), then the ranges of the pools,
+// the InClusterIPPools (allocator InCluster, with the excludedAddresses of spec.pools and the addresses of child
+// prefixes, foreignOf), then the ranges of the pools,
 // then the reserves it holds, then the Secrets the pools and groups publish in. A step that fails stops the next ones;
 // a change that would move an allocated address out of its pool is refused as a whole. Once the ranges are there, the
 // IPAddresses of the pools that sync go to NetBox (allocator InCluster). Its error is LayoutReady's. endpoint is the
@@ -152,6 +153,15 @@ func (r *NetBoxNetworkReconciler) reconcileLayout(ctx context.Context, nw *v1alp
 	if err != nil {
 		return err
 	}
+	var foreign, unmanaged map[string][]layout.Span
+	if inCluster {
+		if foreign, unmanaged, err = r.foreignOf(ctx, nw, prefix, next, quick); err != nil {
+			return err
+		}
+		for name, spans := range foreign {
+			excluded[name] = append(excluded[name], spans...)
+		}
+	}
 	if !quick {
 		if err := r.dropExcessReserves(ctx, nw, next); err != nil {
 			return err
@@ -163,7 +173,12 @@ func (r *NetBoxNetworkReconciler) reconcileLayout(ctx context.Context, nw *v1alp
 		}
 	}
 	if !quick {
-		if err := r.applyRanges(ctx, nw, next); err != nil {
+		prev := poolsByName(nw.Status.Layout)
+		err := r.applyRanges(ctx, nw, next)
+		if inCluster {
+			r.recordForeign(ctx, nw, foreign, unmanaged, prev)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -248,11 +263,11 @@ func (r *NetBoxNetworkReconciler) restore(ctx context.Context, nw *v1alpha1.NetB
 	return l, nil
 }
 
-// space is what the layout of nw is placed in: its prefix, where NetBox addresses and ranges that are not the network's
-// are taken, and the VIP of its status, else the one NetBox has under its key (a status lost, the VIP not reserved again yet).
-// NetBox addresses inside the ranges of its pools, and inside mine, are held (layout.Space.Held): their machines',
-// whoever wrote them. A taken address without a key, alone at its address and in no range, can be adopted too
-// (layout.Space.Adopt).
+// space is what the layout of nw is placed in: its prefix, where NetBox addresses, ranges and child prefixes that are
+// not the network's are taken, and the VIP of its status, else the one NetBox has under its key (a status lost, the VIP
+// not reserved again yet). NetBox addresses inside the ranges of its pools, and inside mine, are held
+// (layout.Space.Held): their machines', whoever wrote them. A taken address without a key, alone at its address and in
+// no range or child prefix, can be adopted too (layout.Space.Adopt).
 func (r *NetBoxNetworkReconciler) space(ctx context.Context, nw *v1alpha1.NetBoxNetwork, prefix netip.Prefix, mine ...layout.Span) (layout.Space, error) {
 	l2, gw, err := l2Of(nw)
 	if err != nil {
@@ -283,6 +298,34 @@ func (r *NetBoxNetworkReconciler) space(ctx context.Context, nw *v1alpha1.NetBox
 	}
 	in := func(spans []layout.Span, a netip.Addr) bool {
 		return slices.ContainsFunc(spans, func(sp layout.Span) bool { return netmath.Contains(sp.From, sp.To, a) })
+	}
+	// A child prefix is taken as a whole, its free addresses too, and what is inside is never adopted; but for an
+	// address an IPAddress holds inside my ranges: its machine's, held.
+	children, err := r.childrenIn(ctx, prefix)
+	if err != nil {
+		return layout.Space{}, err
+	}
+	addrs, err := r.ipAddresses(ctx, nw.Namespace)
+	if err != nil {
+		return layout.Space{}, err
+	}
+	machines := map[netip.Addr]bool{}
+	for _, a := range addrs {
+		if in(mine, a) {
+			machines[a] = true
+		}
+	}
+	for _, c := range children {
+		spans = append(spans, c)
+		var taken []layout.Span
+		for a := c.From; a.IsValid() && !c.To.Less(a); a = a.Next() {
+			if machines[a] {
+				s.Held = append(s.Held, a)
+			} else {
+				taken = layout.Grow(taken, a)
+			}
+		}
+		s.Taken = append(s.Taken, taken...)
 	}
 	var (
 		keyless []netip.Addr

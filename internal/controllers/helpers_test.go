@@ -84,13 +84,38 @@ func emitted(r events.EventRecorder) []string {
 
 // waitEvent waits for a Normal Event with reason about the object name of ns.
 func waitEvent(g *WithT, ns, name, reason string) {
+	waitEventOf(g, corev1.EventTypeNormal, ns, name, reason)
+}
+
+// waitEventOf waits for an Event of type with reason about the object name of ns.
+func waitEventOf(g *WithT, typ, ns, name, reason string) {
 	g.Eventually(func(g Gomega) {
 		list := &eventsv1.EventList{}
 		g.Expect(k8s.List(ctx, list, client.InNamespace(ns))).To(Succeed())
 		g.Expect(slices.ContainsFunc(list.Items, func(e eventsv1.Event) bool {
-			return e.Type == corev1.EventTypeNormal && e.Reason == reason && e.Regarding.Name == name
+			return e.Type == typ && e.Reason == reason && e.Regarding.Name == name
 		})).To(BeTrue(), "no %s event about %s", reason, name)
 	}).Should(Succeed())
+}
+
+// seriesIn counts the series of the metric name with the label namespace ns.
+func seriesIn(g Gomega, name, ns string) int {
+	families, err := crmetrics.Registry.Gather()
+	g.Expect(err).NotTo(HaveOccurred())
+	n := 0
+	for _, f := range families {
+		if f.GetName() != name {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "namespace" && l.GetValue() == ns {
+					n++
+				}
+			}
+		}
+	}
+	return n
 }
 
 // returnsWhileLocked reports whether f finishes while netBoxWrites is held, i.e. without waiting for the lock.

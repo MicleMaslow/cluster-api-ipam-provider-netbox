@@ -19,6 +19,8 @@ The metrics are served by the diagnostics endpoint (`--diagnostics-address`, `:8
 | `netbox_ipam_parent_size_addresses` | `parent` | addresses of a parent prefix of the networks ([Capacity of the parent prefixes](#capacity-of-the-parent-prefixes)) |
 | `netbox_ipam_parent_free_addresses` | `parent` | addresses of it that no child prefix in NetBox covers |
 | `netbox_ipam_parent_free_prefixes` | `parent`, `length` | prefixes of `length` NetBox can still carve out of it; `length` is that of every network in it, `spec.prefixLength` or the adopted prefix |
+| `netbox_ipam_pool_unmanaged_addresses` | `namespace`, `network`, `pool` | addresses of `status.layout.pools[].unmanaged`: NetBox holds them for others outside child prefixes, no `IPAddress` holds them, and the pool may hand them out ([In-cluster allocator](../guides/in-cluster.md#what-the-network-writes)); set at each check against NetBox, allocator `InCluster` only |
+| `netbox_ipam_pool_foreign_addresses` | `namespace`, `network`, `pool` | addresses of `status.layout.pools[].foreign`: those of child prefixes, which the pool does not hand out |
 
 Queries to start with:
 
@@ -26,6 +28,7 @@ Queries to start with:
 sum by (path, code) (rate(netbox_ipam_requests_total{code!~"2.."}[5m]))
 histogram_quantile(0.95, sum by (le, method) (rate(netbox_ipam_request_duration_seconds_bucket[5m])))
 rate(netbox_ipam_write_lock_wait_seconds_sum[5m]) / rate(netbox_ipam_write_lock_wait_seconds_count[5m])
+netbox_ipam_pool_unmanaged_addresses > 0   # alert, with a for: longer than the VM sync takes to remove a deleted VM
 ```
 
 A 403 on a path is a missing permission (`Forbidden` on the object), `error` a network failure, and a rising lock wait means many networks and pools write at once ([Configuration](configuration.md) has the concurrency flags).
@@ -46,7 +49,7 @@ A Grafana dashboard with these: [grafana-parent-capacity.json](grafana-parent-ca
 
 ## Events
 
-Changes of the kinds below are recorded as Normal Events on the object that caused them. Other changes, such as the allocation of a new address, tags and custom fields, or taking a deprecated prefix back, have none. There are no Warning events: a failure is on the conditions.
+Changes of the kinds below are recorded as Normal Events on the object that caused them. Other changes, such as the allocation of a new address, tags and custom fields, or taking a deprecated prefix back, have none. A failure is on the conditions; the one Warning Event, `UnmanagedAddresses`, is for NetBox state the provider leaves alone.
 
 | Object | Reason | When |
 |---|---|---|
@@ -57,6 +60,8 @@ Changes of the kinds below are recorded as Normal Events on the object that caus
 | | `VIPAdopted` | a NetBox address without a key at the Cluster's endpoint became the VIP ([Control-plane VIP](../guides/control-plane-vip.md#a-running-cluster)) |
 | | `ReserveAdopted` | a NetBox address without a key became a reserved address of a group |
 | | `PoolAdopted` | an `InClusterIPPool` without a controller of the name of a pool was taken over ([In-cluster allocator](../guides/in-cluster.md)) |
+| | `ForeignAddressesExcluded` | addresses of child prefixes inside a pool that no `IPAddress` holds are no longer handed out by its `InClusterIPPool` ([In-cluster allocator](../guides/in-cluster.md#what-the-network-writes)) |
+| | `UnmanagedAddresses` (Warning) | NetBox holds addresses inside a pool for others outside child prefixes and no `IPAddress` holds them: the `InClusterIPPool` may hand them out ([In-cluster allocator](../guides/in-cluster.md#what-the-network-writes)) |
 | | `VIPReleased` | the VIP was deleted or deprecated on deletion of the network |
 | | `VIPRetired` | a retained VIP outside the new prefix got the key `<ref>/vip/retired` |
 | | `VIPDeleted` | the provider deleted its new VIP because an older NetBox address held its address too ([Troubleshooting](troubleshooting.md)) |

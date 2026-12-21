@@ -154,6 +154,46 @@ func TestReservesAdoptKeylessTail(t *testing.T) {
 	waitEvent(g, ns, "default", "ReserveAdopted")
 }
 
+// A child prefix inside the network's, as kept for hosts added by hand, is taken whole: the VIP, groups and pools keep
+// off its free addresses too, and the keyless addresses inside it are never adopted.
+func TestLayoutKeepsOffChildPrefix(t *testing.T) {
+	g := newG(t)
+	ns := newEnv(t, nil)
+	p := netip.MustParsePrefix("10.10.3.0/28")
+	byHand(t, g, netbox.Prefixes, map[string]any{"prefix": addr(p, 12) + "/30", "status": "active", "description": "static hosts"})
+	var hosts []netbox.Object
+	for _, offset := range []int{12, 13} {
+		hosts = append(hosts, byHand(t, g, netbox.IPAddresses, map[string]any{"address": addr(p, offset) + "/22", "status": "active", "dns_name": "host.example.test"}))
+	}
+	nw := reserveNetwork(ns, "default")
+	nw.Spec.PrefixLength, nw.Spec.Prefix = 0, p.String()
+	readyLayout(g, nw)
+	g.Expect(nw.Status.ControlPlaneEndpoint.Host).To(Equal(addr(p, 11)))
+	g.Expect(nw.Status.Layout.Addresses[0].Addresses).To(Equal([]string{addr(p, 10), addr(p, 9)}))
+	g.Expect(spans(rangesIn(g, nw, "workers"))).To(Equal([]string{span(p, 3, 8)}))
+	for _, h := range hosts {
+		o, _, err := admin.Get(ctx, netbox.IPAddresses, h.ID)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(keys.RefOf(o)).To(BeEmpty())
+		g.Expect(o.LastUpdated).To(Equal(h.LastUpdated))
+	}
+}
+
+// The Cluster's endpoint is the VIP even inside a child prefix, as a /32 kept for it by hand.
+func TestVIPAtEndpointInsideChildPrefix(t *testing.T) {
+	g := newG(t)
+	ns := newEnv(t, nil)
+	p := netip.MustParsePrefix("10.10.3.0/28")
+	setClusterEndpoint(t, ns, addr(p, 15), 6443)
+	byHand(t, g, netbox.Prefixes, map[string]any{"prefix": addr(p, 15) + "/32", "status": "active", "description": "vip"})
+	nw := reserveNetwork(ns, "default")
+	nw.Spec.PrefixLength, nw.Spec.Prefix = 0, p.String()
+	readyLayout(g, nw)
+	g.Expect(nw.Status.ControlPlaneEndpoint.Host).To(Equal(addr(p, 15)))
+	g.Expect(vipsOf(g, ns, "default")).To(HaveLen(1))
+	g.Expect(nw.Status.Layout.Addresses[0].Addresses).To(Equal([]string{addr(p, 14), addr(p, 13)}))
+}
+
 // The keyless object at the Cluster's endpoint is never adopted by a group, even on a network without a VIP: groups
 // adopt the keyless objects under it, and it stays as it is.
 func TestReservesAdoptKeepOffClusterEndpoint(t *testing.T) {

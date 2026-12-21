@@ -646,6 +646,18 @@ spec:
                     items:
                       description: PoolLayout is a pool placed in the prefix.
                       properties:
+                        foreign:
+                          description: |-
+                            foreign are the addresses inside the ranges, as a or a-b, that lie in a child prefix and no IPAddress holds, as
+                            the last check against NetBox found them. The InClusterIPPool of the pool does not hand them out. Only with
+                            allocator InCluster.
+                          items:
+                            maxLength: 79
+                            minLength: 1
+                            type: string
+                          maxItems: 256
+                          type: array
+                          x-kubernetes-list-type: atomic
                         name:
                           description: name of the pool.
                           maxLength: 63
@@ -689,6 +701,19 @@ spec:
                           description: size is the size spec.pools asked for when
                             the pool was placed.
                           x-kubernetes-int-or-string: true
+                        unmanaged:
+                          description: |-
+                            unmanaged are the addresses inside the ranges, as a or a-b, that NetBox holds for others outside child prefixes
+                            and no IPAddress holds, as the last check against NetBox found them, at most 256 runs: a host added by hand, or
+                            the VM of a deleted machine until the sync removes it. Only reported: the InClusterIPPool may hand them out.
+                            Only with allocator InCluster.
+                          items:
+                            maxLength: 79
+                            minLength: 1
+                            type: string
+                          maxItems: 256
+                          type: array
+                          x-kubernetes-list-type: atomic
                       required:
                       - name
                       - ranges

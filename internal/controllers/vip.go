@@ -28,6 +28,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/MicleMaslow/cluster-api-ipam-provider-netbox/api/v1alpha1"
+	"github.com/MicleMaslow/cluster-api-ipam-provider-netbox/internal/layout"
 	"github.com/MicleMaslow/cluster-api-ipam-provider-netbox/internal/netbox"
 	"github.com/MicleMaslow/cluster-api-ipam-provider-netbox/internal/netmath"
 )
@@ -154,7 +155,7 @@ func (r *NetBoxNetworkReconciler) createVIP(ctx context.Context, nw *v1alpha1.Ne
 	if err != nil {
 		return netbox.Object{}, err
 	}
-	taken, ranges, err := r.occupied(ctx, prefix, l2)
+	taken, ranges, children, err := r.occupied(ctx, prefix, l2)
 	if err != nil {
 		return netbox.Object{}, err
 	}
@@ -180,13 +181,14 @@ func (r *NetBoxNetworkReconciler) createVIP(ctx context.Context, nw *v1alpha1.Ne
 	vip := preferred
 	switch {
 	case !vip.IsValid():
-		// Nor is an allocated address outside them, of a pool that is not the network's.
+		// Nor is an allocated address outside them, of a pool that is not the network's, nor one inside a child prefix;
+		// the Cluster's endpoint, preferred, may be one: it is the VIP already.
 		addrs, err := r.ipAddresses(ctx, nw.Namespace)
 		if err != nil {
 			return netbox.Object{}, err
 		}
 		var ok bool
-		if vip, ok = pickVIP(prefix, l2, gw, append(taken, addrs...), ranges); !ok {
+		if vip, ok = pickVIP(prefix, l2, gw, append(taken, addrs...), append(ranges, children...)); !ok {
 			return netbox.Object{}, retryLater(v1alpha1.ReasonExhausted, fmt.Errorf("no free address for the VIP in %s", prefix))
 		}
 	case !vipUsable(vip, prefix, l2, gw, taken, ranges):
@@ -284,29 +286,52 @@ func (r *NetBoxNetworkReconciler) netBoxIn(ctx context.Context, prefix, l2 netip
 	return ips, ranges, err
 }
 
-// occupied returns the addresses and the bounds of the ranges of netBoxIn.
-func (r *NetBoxNetworkReconciler) occupied(ctx context.Context, prefix, l2 netip.Prefix) ([]netip.Addr, [][2]netip.Addr, error) {
+// childrenIn returns the spans of the global-VRF prefixes NetBox holds inside prefix: someone else's, as a network has
+// one prefix, such as one kept for hosts added by hand.
+func (r *NetBoxNetworkReconciler) childrenIn(ctx context.Context, prefix netip.Prefix) ([]layout.Span, error) {
+	objs, err := r.NetBox.List(ctx, netbox.Prefixes, url.Values{"within": {prefix.Masked().String()}, "vrf_id": {"null"}})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]layout.Span, 0, len(objs))
+	for _, o := range objs {
+		p, err := netip.ParsePrefix(o.Prefix)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, layout.Span{From: p.Masked().Addr(), To: netmath.Last(p.Masked())})
+	}
+	return out, nil
+}
+
+// occupied returns the addresses and the bounds of the ranges of netBoxIn, and the bounds of childrenIn.
+func (r *NetBoxNetworkReconciler) occupied(ctx context.Context, prefix, l2 netip.Prefix) (taken []netip.Addr, ranges, children [][2]netip.Addr, err error) {
 	ips, objs, err := r.netBoxIn(ctx, prefix, l2)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	taken := make([]netip.Addr, 0, len(ips))
 	for _, ip := range ips {
 		p, err := netip.ParsePrefix(ip.Address)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		taken = append(taken, p.Addr())
 	}
-	ranges := make([][2]netip.Addr, 0, len(objs))
 	for _, o := range objs {
 		from, to, err := netBoxBounds(o)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		ranges = append(ranges, [2]netip.Addr{from, to})
 	}
-	return taken, ranges, nil
+	spans, err := r.childrenIn(ctx, prefix)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, s := range spans {
+		children = append(children, [2]netip.Addr{s.From, s.To})
+	}
+	return taken, ranges, children, nil
 }
 
 // releaseVIP lets go of the VIP of nw (releaseIP).

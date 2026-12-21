@@ -104,6 +104,11 @@ func normalEvent(rec events.EventRecorder, obj runtime.Object, reason, note stri
 	rec.Eventf(obj, nil, corev1.EventTypeNormal, reason, "Reconcile", note, args...)
 }
 
+// warningEvent records something on obj that needs a fix outside the provider as a Warning Event.
+func warningEvent(rec events.EventRecorder, obj runtime.Object, reason, note string, args ...any) {
+	rec.Eventf(obj, nil, corev1.EventTypeWarning, reason, "Reconcile", note, args...)
+}
+
 // netBoxRequeueAfter is how often a NetBox state that only an outside fix can change is checked again.
 const netBoxRequeueAfter = time.Minute
 
