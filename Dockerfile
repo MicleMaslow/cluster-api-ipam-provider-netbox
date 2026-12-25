@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Build the manager binary. The build runs on the native platform and cross-compiles for the target.
-FROM --platform=${BUILDPLATFORM} golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
+FROM --platform=${BUILDPLATFORM} golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 WORKDIR /workspace
 
 ARG TARGETOS
@@ -38,7 +38,7 @@ RUN --mount=type=cache,id=go-build,target=/root/.cache/go-build \
     -o manager .
 
 # Production image.
-FROM gcr.io/distroless/static:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 LABEL org.opencontainers.image.source=https://github.com/MicleMaslow/cluster-api-ipam-provider-netbox
 WORKDIR /
 COPY --from=builder /workspace/manager .
